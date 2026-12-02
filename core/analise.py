@@ -100,6 +100,111 @@ def eficacia(por_ovt: pd.DataFrame) -> dict:
     return {"geral": geral, "por_ds": por_ds, "did": did}
 
 
+def eficiencia_ipo(leituras: pd.DataFrame, ovt_class: pd.DataFrame,
+                   apenas_validadas: bool = False, minimo_inspecoes: int = 10) -> dict:
+    """IPO perto × longe da EDL e a eficiência da estação, em percentual.
+
+    IPO (%) = armadilhas positivas / ovitrampas inspecionadas × 100 (fórmula do
+    artigo): cada leitura com contagem é uma inspeção; positiva é a que achou pelo
+    menos 1 ovo. Leitura sem contagem não é inspeção, mesma regra do resto do painel.
+    Eficiência = (IPO longe − IPO perto) / IPO longe × 100: quanto o índice cai perto
+    da EDL. Positivo quer dizer menos armadilhas positivas perto da estação;
+    negativo, o contrário. Sem inspeção de um dos lados, a eficiência fica NaN.
+    `aviso` avisa quando um dos lados tem menos de `minimo_inspecoes` inspeções.
+    """
+    cols = ["id_ovt", "proximidade"] + (["posicao_validada"] if apenas_validadas else [])
+    l = leituras.merge(ovt_class[cols], on="id_ovt", how="inner")
+    if apenas_validadas:
+        l = l[l["posicao_validada"]]
+    l = l[l["proximidade"].isin(["perto", "longe"])].dropna(subset=["n_ovos"])
+
+    def _grupo(g: pd.DataFrame) -> dict:
+        n = len(g)
+        k = int((g["n_ovos"] > 0).sum())
+        return {"inspecionadas": n, "positivas": k,
+                "ipo": float(k / n * 100) if n else np.nan,
+                "n_ovts": int(g["id_ovt"].nunique())}
+
+    vazio = {"inspecionadas": 0, "positivas": 0, "ipo": np.nan, "n_ovts": 0}
+    grupos = {r: _grupo(g) for r, g in l.groupby("proximidade")}
+    res = {r: grupos.get(r, dict(vazio)) for r in ("perto", "longe")}
+    ip, il = res["perto"]["ipo"], res["longe"]["ipo"]
+    res["eficiencia_pct"] = (il - ip) / il * 100 if ip == ip and il == il and il > 0 else np.nan
+    fracos = [r for r in ("perto", "longe") if res[r]["inspecionadas"] < minimo_inspecoes]
+    res["aviso"] = (f"Poucas inspeções em {' e '.join(fracos)} (mínimo {minimo_inspecoes}); "
+                    "o IPO aí não é confiável.") if fracos else None
+    return res
+
+
+# Com o IPO saturado perto de 99%, o teto de "dentro − fora" é ~+1,4 p.p.: em 1 p.p. as
+# quatro categorias ficam vivas nos dados reais, e 2 p.p. jamais alcançaria "alta".
+LIMIAR_PP_PADRAO = 1.0   # queda ou alta: IPO dentro × fora do raio diferindo em pontos percentuais
+MINIMO_OVTS_PADRAO = 3   # com menos OVTs que isso no raio, a estação não entra na comparação
+
+
+def ipo_por_edl(leituras: pd.DataFrame, ovt_class: pd.DataFrame, edl: pd.DataFrame,
+                raio_m: float = e.RAIO_PADRAO_M, apenas_validadas: bool = False,
+                minimo_inspecoes: int = 10, minimo_ovts: int = MINIMO_OVTS_PADRAO,
+                limiar_pp: float = LIMIAR_PP_PADRAO, manter_insuficientes: bool = False) -> pd.DataFrame:
+    """IPO de cada EDL, uma linha por estação: as OVTs dentro do raio dela, e o resultado contra fora.
+
+    Cada estação responde pela área que cobre: entram as inspeções (leituras com
+    contagem) das OVTs a até `raio_m`, e o IPO é o mesmo da fórmula do artigo —
+    armadilhas positivas / ovitrampas inspecionadas × 100. Uma OVT no raio de duas
+    EDLs conta nas duas. Ordena do menor IPO (mais eficiente) para o maior.
+
+    O resultado compara o IPO de dentro do raio com o de fora (todas as outras OVTs
+    com posição, no mesmo período): `dif_pp` = ipo − ipo_fora, e `resultado` é
+    "queda" (até −limiar_pp), "alta" (a partir de +limiar_pp), "estavel" (no meio)
+    ou "insuficiente" — menos de `minimo_ovts` OVTs no raio, menos de
+    `minimo_inspecoes` inspeções de um dos lados, ou IPO de um lado sem dado.
+
+    Por padrão, EDLs sem OVT no raio ou com menos de `minimo_inspecoes` inspeções
+    ficam de fora: com poucos casos o índice não vale nada. `manter_insuficientes=True`
+    devolve todas as EDLs, com as que não dão para comparar marcadas como
+    "insuficientes" — é o que o mapa usa para desenhar o anel de toda estação.
+
+    O `edl_id` do cadastro não é único (o mesmo código se repete e alguns vêm
+    vazios): quando o código não identifica a estação, o rótulo `edl` passa a ser
+    a posição da EDL na tabela, e ds/bairro/tipo ajudam a localizá-la. A coluna
+    `pos` guarda essa posição na tabela, para o mapa achar o ponto de novo.
+    """
+    ovt = ovt_class[ovt_class["posicao_validada"]] if apenas_validadas else ovt_class
+    v = leituras.dropna(subset=["n_ovos"])
+    por_ovt = v.groupby("id_ovt")["n_ovos"].agg(
+        inspecionadas="size", positivas=lambda s: int((s > 0).sum()))
+    ins = por_ovt["inspecionadas"].reindex(ovt["id_ovt"].to_numpy()).fillna(0).to_numpy(int)
+    pos = por_ovt["positivas"].reindex(ovt["id_ovt"].to_numpy()).fillna(0).to_numpy(int)
+    tot_n, tot_k = int(ins.sum()), int(pos.sum())          # a cidade inteira: o "fora" sai por diferença
+    codigo = edl["edl_id"].fillna("").astype(str).str.strip()
+    repetido = codigo.duplicated(keep=False) | codigo.eq("")
+    linhas = []
+    for i, ids in enumerate(e.ovts_no_raio(ovt["x"], ovt["y"], edl["x"], edl["y"], raio_m)):
+        n = int(ins[ids].sum())
+        if n < minimo_inspecoes and not manter_insuficientes:
+            continue
+        k = int(pos[ids].sum())
+        n_ovts = int((ins[ids] > 0).sum())
+        ipo = k / n * 100 if n else np.nan
+        n_fora, k_fora = tot_n - n, tot_k - k
+        ipo_fora = k_fora / n_fora * 100 if n_fora else np.nan
+        dif = ipo - ipo_fora if ipo == ipo and ipo_fora == ipo_fora else np.nan
+        compara = (n_ovts >= minimo_ovts and n >= minimo_inspecoes and n_fora >= minimo_inspecoes
+                   and dif == dif)
+        resultado = ("insuficiente" if not compara else
+                     "queda" if dif <= -limiar_pp else "alta" if dif >= limiar_pp else "estavel")
+        linhas.append({
+            "edl": f"EDL {i + 1}" if repetido.iloc[i] else codigo.iloc[i],
+            "ds": edl["ds"].iloc[i], "bairro": edl["bairro"].iloc[i], "tipo": edl["tipo"].iloc[i],
+            "n_ovts": n_ovts, "inspecionadas": n, "positivas": k,
+            "ipo": ipo, "ipo_fora": ipo_fora, "dif_pp": dif, "resultado": resultado, "pos": i,
+        })
+    colunas = ["edl", "ds", "bairro", "tipo", "n_ovts", "inspecionadas", "positivas",
+               "ipo", "ipo_fora", "dif_pp", "resultado", "pos"]
+    out = pd.DataFrame(linhas, columns=colunas)
+    return out.sort_values(["ipo", "inspecionadas"], ascending=[True, False]).reset_index(drop=True)
+
+
 def evolucao_por_ciclo(leituras: pd.DataFrame, por: str = "ds") -> pd.DataFrame:
     """Média e mediana de ovos por OVT em cada ciclo, por distrito (ou geral, com por=None)."""
     v = leituras.dropna(subset=["n_ovos"])

@@ -133,3 +133,27 @@ def test_tendencia_com_distancia_negativa_e_frase():
 def test_tendencia_sem_dados_suficientes_nao_gera_frase():
     t = ins.tendencia_com_distancia(pd.DataFrame({"dist_edl_m": [1.0, 2.0], "ovos_media": [3.0, 4.0]}))
     assert ins.frase_tendencia(t) == ""
+
+
+def test_texto_eficiencia_ipo_diz_os_dois_indices_e_a_eficiencia():
+    res = {"perto": {"inspecionadas": 100, "positivas": 80, "ipo": 80.0, "n_ovts": 5},
+           "longe": {"inspecionadas": 100, "positivas": 100, "ipo": 100.0, "n_ovts": 6},
+           "eficiencia_pct": 20.0, "aviso": None}
+    t = ins.texto_eficiencia_ipo(res, 200)
+    assert "80,0%" in t and "100,0%" in t and "20,0%" in t and "200 m" in t
+    assert "associação" in t
+
+
+def test_texto_eficiencia_ipo_quando_o_ipo_sobe_perto_da_edl():
+    res = {"perto": {"inspecionadas": 50, "positivas": 50, "ipo": 100.0, "n_ovts": 3},
+           "longe": {"inspecionadas": 50, "positivas": 45, "ipo": 90.0, "n_ovts": 4},
+           "eficiencia_pct": -11.11, "aviso": None}
+    t = ins.texto_eficiencia_ipo(res, 100)
+    assert "negativa" in t and "maior perto" in t
+
+
+def test_texto_eficiencia_ipo_sem_indice_de_um_lado_nao_diz_nada():
+    res = {"perto": {"inspecionadas": 0, "positivas": 0, "ipo": np.nan, "n_ovts": 0},
+           "longe": {"inspecionadas": 10, "positivas": 9, "ipo": 90.0, "n_ovts": 2},
+           "eficiencia_pct": np.nan, "aviso": "Poucas inspeções."}
+    assert ins.texto_eficiencia_ipo(res, 200) == ""

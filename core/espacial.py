@@ -85,6 +85,28 @@ def primeira_instalacao_no_raio(x, y, edl_x, edl_y, edl_datas, raio_m: float = R
     return saida, contagem
 
 
+def ovts_no_raio(x, y, edl_x, edl_y, raio_m: float = RAIO_PADRAO_M) -> list[np.ndarray]:
+    """Para cada EDL, os índices das OVTs a até `raio_m` dela (o limite conta).
+
+    Serve para avaliar cada estação pela área que cobre. Sem coordenada, a OVT
+    ou a EDL fica de fora. Devolve uma lista na ordem das EDLs, com um array de
+    índices (posição em `x`/`y`) em cada entrada.
+    """
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    edl_x, edl_y = np.asarray(edl_x, float), np.asarray(edl_y, float)
+    saida = [np.array([], dtype=int) for _ in range(len(edl_x))]
+    edl_ok = np.flatnonzero(np.isfinite(edl_x) & np.isfinite(edl_y))
+    ovt_ok = np.flatnonzero(np.isfinite(x) & np.isfinite(y))
+    if len(edl_ok) == 0 or len(ovt_ok) == 0:
+        return saida
+    arvore = cKDTree(np.column_stack([x[ovt_ok], y[ovt_ok]]))
+    vizinhos = arvore.query_ball_point(np.column_stack([edl_x[edl_ok], edl_y[edl_ok]]), r=raio_m)
+    for k, lista in zip(edl_ok, vizinhos):
+        if lista:
+            saida[k] = ovt_ok[np.asarray(lista, dtype=int)]
+    return saida
+
+
 # --------------------------------------------------------------------------
 # Antes × depois
 # --------------------------------------------------------------------------

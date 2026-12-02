@@ -22,8 +22,8 @@ from core import analise as an
 from core import espacial as esp
 from core import insights as ins
 from core.dados import carregar_processados, ler_instalacao_edl
-from core.mapa import (ZOOM_RECIFE, camadas_do_calor, centro_do_mapa, construir_mapa, legenda_do_mapa_html,
-                       legenda_gradiente_html)
+from core.mapa import (ZOOM_RECIFE, camadas_do_calor, centro_do_mapa, construir_mapa, ICONE_RESULTADO,
+                       legenda_do_mapa_html, legenda_gradiente_html, legenda_resultado_html, ROTULOS_RESULTADO)
 from core.visual import (AZUL, CINZA, CORES_CALOR, CSS, LARANJA, QUEBRAS, TINTA, cartao, fmt, leitura, limitacao,
                          CONFIG_GRAFICO, LEGENDA_CORES_HTML, faixa_de_filtros, indice)
 
@@ -436,6 +436,12 @@ with tab1:
         oc2 = st.columns(4)
         mostrar_edl = oc2[0].checkbox("Mostrar EDLs", value=True)
         mostrar_raio = oc2[1].checkbox("Raio das EDLs", value=False)
+        ipo_mapa_on = oc2[2].checkbox("Resultado por EDL", value=True,
+                                      help="Desenha cada estação como um anel na cor do resultado: o IPO dentro do "
+                                           "raio contra o de fora — queda, estável, alta ou dados insuficientes.")
+        ipo_mapa = (an.ipo_por_edl(lp, oc, edl, float(raio), apenas_validadas=so_conferidas,
+                                   manter_insuficientes=True)
+                    if mostrar_edl and ipo_mapa_on else None)
         media_ovt = lp.dropna(subset=["n_ovos"]).groupby("id_ovt")["n_ovos"].mean()
         kde = calcular_kde(ovt, ds_geo, media_ovt, float(banda), modo) if calor_on else None
         atip = set(lp.loc[lp["atipica"], "id_ovt"]) if "atipica" in lp else set()
@@ -451,19 +457,35 @@ with tab1:
                 ids_ovt = set(media_ovt[media_ovt >= media_ovt.quantile(0.9)].index)
         if calor_on and kde:
             st.markdown(legenda_do_mapa_html("Nível de infestação" + (" · ovos por OVT" if modo == "media" else " · ovos por km² (suavizado)"),
-                                             kde["cores"], kde["rotulos"], hotspot=bool(kde["hotspot"]), edl=mostrar_edl,
+                                             kde["cores"], kde["rotulos"], hotspot=bool(kde["hotspot"]),
+                                             edl=mostrar_edl and not (ipo_mapa is not None and len(ipo_mapa)),
                                              ovt={"Todas": "OVT", "Só hotspots": "OVT em hotspot"}.get(modo_ovt, ""),
                                              alerta=modo_ovt != "Nenhuma"), unsafe_allow_html=True)
         elif not calor_on:
             vv = ind[metricas[nome_m]].dropna()
             st.markdown(legenda_gradiente_html(f"{nome_m}, por distrito", float(vv.min()), float(vv.max())), unsafe_allow_html=True)
+        if ipo_mapa is not None and len(ipo_mapa):
+            st.markdown(legenda_resultado_html(), unsafe_allow_html=True)
+            cont_res = ipo_mapa["resultado"].value_counts()
+            notas_res = {"queda": "IPO ao menos 1 p.p. menor dentro do raio",
+                         "estavel": "diferença de menos de 1 p.p.",
+                         "alta": "IPO ao menos 1 p.p. maior dentro do raio",
+                         "insuficiente": "menos de 3 OVTs ou 10 inspeções"}
+            qc1, qc2, qc3, qc4 = st.columns(4)
+            for qc, chave in zip((qc1, qc2, qc3, qc4), ("queda", "estavel", "alta", "insuficiente")):
+                qc.markdown(cartao(f"{ICONE_RESULTADO[chave]} {ROTULOS_RESULTADO[chave]}",
+                                   str(int(cont_res.get(chave, 0))), nota=notas_res[chave]),
+                            unsafe_allow_html=True)
         mapa = construir_mapa(ds_geo, ind[metricas[nome_m]], nome_m, ovt, media_ovt, edl, float(raio), calor=kde,
                               pintar_distritos=not calor_on, mostrar_edl=mostrar_edl, mostrar_raio=mostrar_raio,
-                              ids_ovt=ids_ovt, destaques=atip)
+                              ids_ovt=ids_ovt, destaques=atip, ipo_edl=ipo_mapa)
         centro = centro_do_mapa(ds_geo)
         st_folium(mapa, height=640, use_container_width=True, returned_objects=[], key="mapa_geral",
                   center=centro, zoom=ZOOM_RECIFE)
-        st.caption("Passe o mouse num distrito para ver o valor. Arraste para mover e use os botões + e − para o zoom.")
+        st.caption("Passe o mouse num distrito para ver o valor. Arraste para mover e use os botões + e − para o zoom."
+                   + (" Nas EDLs, o anel mostra o resultado: azul, o IPO é menor dentro do raio; laranja, maior; "
+                      "cinza, parecido; cinza claro tracejado, dados insuficientes. Passe o mouse para ver os números."
+                      if ipo_mapa is not None and len(ipo_mapa) else ""))
 
         if kde:
             pts = kde["pontos"]
@@ -828,6 +850,65 @@ with tab3:
     base_leit = leituras if corte_ativo else lp                       # com corte, usa todos os anos
     if corte_ativo and anos is not None:
         st.caption("Com a data de corte ligada, a análise usa todos os anos, para ter leituras antes e depois.")
+
+    # ---- eficiência das EDLs pelo IPO: a pergunta central, medida pela fórmula do artigo
+    leit_ipo = base_leit if ds_i is None else base_leit[base_leit["ds"] == ds_i]
+    ipo = an.eficiencia_ipo(leit_ipo, oc, apenas_validadas=so_conferidas)
+    ipo_cidade = ipo if ds_i is None else an.eficiencia_ipo(base_leit, oc, apenas_validadas=so_conferidas)
+    edl_f = edl if ds_i is None else edl[edl["ds"] == ds_i]
+    ipo_edl = an.ipo_por_edl(base_leit, oc, edl_f, float(raio), apenas_validadas=so_conferidas)
+    p_, l_ = ipo["perto"], ipo["longe"]
+
+    def _pct(x):
+        return f"{fmt(x, 1)}%" if x == x else "—"
+
+    st.markdown("**Eficiência das EDLs · IPO = armadilhas positivas ÷ ovitrampas inspecionadas × 100**")
+    c_ipo1, c_ipo2, c_ipo3 = st.columns(3)
+    c_ipo1.markdown(cartao(f"IPO perto da EDL (até {raio} m)", _pct(p_["ipo"]),
+                           nota=f"{fmt(p_['positivas'])} armadilhas positivas em {fmt(p_['inspecionadas'])} inspecionadas · {fmt(p_['n_ovts'])} OVTs"),
+                    unsafe_allow_html=True)
+    c_ipo2.markdown(cartao(f"IPO longe da EDL (mais de {raio} m)", _pct(l_["ipo"]),
+                           nota=f"{fmt(l_['positivas'])} armadilhas positivas em {fmt(l_['inspecionadas'])} inspecionadas · {fmt(l_['n_ovts'])} OVTs"),
+                    unsafe_allow_html=True)
+    c_ipo3.markdown(cartao("Eficiência das EDLs (IPO)", _pct(ipo["eficiencia_pct"]),
+                           nota="(IPO longe − IPO perto) ÷ IPO longe × 100. Positivo: menos armadilhas positivas perto da estação.",
+                           tracejado=ipo["eficiencia_pct"] != ipo["eficiencia_pct"]), unsafe_allow_html=True)
+    if ipo["aviso"]:
+        st.warning(ipo["aviso"])
+    st.markdown(leitura(ins.texto_eficiencia_ipo(ipo, raio), "Eficiência pelo IPO"), unsafe_allow_html=True)
+
+    # ---- e a estação por estação: o IPO da área de cada EDL
+    st.markdown(f"**IPO por EDL · cada estação, com as OVTs a até {raio} m**")
+    if len(ipo_edl):
+        ref_p, ref_l = ipo_cidade["perto"], ipo_cidade["longe"]
+        n_ref = ref_p["inspecionadas"] + ref_l["inspecionadas"]
+        ref_ipo = (ref_p["positivas"] + ref_l["positivas"]) / n_ref * 100 if n_ref else np.nan
+        g_ipo1, g_ipo2 = st.columns(2)
+        blocos = ((g_ipo1, ipo_edl.head(10).iloc[::-1], AZUL, "10 EDLs com menor IPO (mais eficientes)"),
+                  (g_ipo2, ipo_edl.tail(10), LARANJA, "10 EDLs com maior IPO (menos eficientes)"))
+        for col_, parte, cor, titulo in blocos:
+            with col_:
+                st.markdown(f"**{titulo}**")
+                fig = go.Figure(go.Bar(
+                    x=parte["ipo"], y=[f"{r.edl} · {str(r.bairro).title()}" for r in parte.itertuples()],
+                    orientation="h", marker_color=cor, text=[fmt(v, 1) for v in parte["ipo"]],
+                    textposition="outside",
+                    customdata=np.c_[parte["inspecionadas"], parte["n_ovts"]],
+                    hovertemplate="%{y}<br>IPO %{x:.1f}%<br>%{customdata[0]:.0f} inspecionadas · %{customdata[1]:.0f} OVTs<extra></extra>"))
+                if ref_ipo == ref_ipo:
+                    fig.add_vline(x=ref_ipo, line_dash="dash", line_color=TINTA)
+                layout(fig, 420, legenda=False)
+                fig.update_xaxes(range=[0, 112], ticksuffix="%")
+                fig.update_layout(margin=dict(l=10, r=10, t=10, b=10))
+                grafico(fig)
+        st.caption(f"O IPO de cada estação conta só as OVTs a até {raio} m dela ({len(ipo_edl)} EDLs entram, "
+                   f"com pelo menos 10 inspeções; as sem OVT no raio ficaram de fora). Menor é melhor. "
+                   f"A linha tracejada é o IPO geral do recorte. Uma OVT no raio de duas EDLs conta nas duas; "
+                   f"quando o código da EDL se repete ou falta no cadastro da GEVACZ, o rótulo é a posição da EDL na tabela.")
+    else:
+        st.info(f"Nenhuma EDL de {ds_sel} tem OVTs no raio de {raio} m com inspeções suficientes.")
+    st.markdown("---")
+
     base = an.base_por_ovt(base_leit, oc, corte=corte, apenas_validadas=so_conferidas, corte_proprio=corte_proprio)
     base_f = base if ds_i is None else base[base["ds"] == ds_i]
     res = an.eficacia(base_f)
@@ -969,7 +1050,8 @@ with tab3:
     anos_txt = ", ".join(str(a) for a in anos_disp)
     nv = rel.get("n_pontos_nao_validados", 0)
     itens = [
-        ("1. Quase toda OVT é positiva", f"{fmt(pos_pct, 1)}% das leituras tiveram pelo menos 1 ovo. Por isso o painel mede densidade de ovos, não positividade."),
+        ("1. Quase toda OVT é positiva", f"{fmt(pos_pct, 1)}% das leituras tiveram pelo menos 1 ovo. Por isso a leitura principal é a densidade de ovos: "
+                                          "o IPO (na seção Eficácia das EDLs) mede a positividade, mas justamente por isso ele sai perto de 100% e as diferenças ficam em frações de ponto."),
         ("2. Média acima da mediana", f"A média é {fmt(vt['n_ovos'].mean(), 1)} e a mediana {fmt(vt['n_ovos'].median())}. Poucas leituras muito altas puxam a média, então mostramos as duas."),
         ("3. Leituras sem contagem", f"{fmt(sem_contagem)} leituras ({fmt(sem_contagem / len(leituras) * 100, 1)}%) não têm número de ovos. Principais motivos: "
                                      + ", ".join(f"{NOMES_OBS.get(k, k)} ({fmt(n)})" for k, n in cods.head(4).items()) + ". Elas não entram como zero."),
@@ -995,6 +1077,8 @@ with tab3:
          "Se a OVT alta num ano é alta no outro, o histórico serve para decidir onde agir. A diagonal mostra o quanto isso vale."),
         ("A EDL funciona?", "Barras perto × longe, faixas de distância, intervalo por distrito e antes × depois",
          "É a pergunta central do projeto. O intervalo evita confiar num p-valor isolado, e a comparação dentro do bairro tira o efeito de a EDL estar em área já mais infestada."),
+        ("Qual a eficiência pelo IPO?", "Cartões de IPO perto × longe e barras do IPO por estação",
+         "O IPO (positivas ÷ inspecionadas × 100) é a medida padrão da literatura. Os cartões dão a resposta geral e a eficiência; o ranking mostra estação por estação."),
         ("Quanto o dado demora?", "Barras horizontais com a mediana e o 90%",
          "Dois números por etapa, que é o que o gestor precisa para saber o quanto esperar."),
     ])

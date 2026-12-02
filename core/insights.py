@@ -268,6 +268,36 @@ def texto_eficacia(geral: dict, bairro: dict, intervalos: pd.DataFrame, raio: in
     return " ".join(partes)
 
 
+def texto_eficiencia_ipo(res: dict, raio: int) -> str:
+    """Leitura do IPO perto × longe: os dois índices, a eficiência e o cuidado de sempre.
+
+    `res` vem de analise.eficiencia_ipo. Sem índice de um dos lados, não há frase.
+    """
+    p, l = res["perto"], res["longe"]
+    if p["ipo"] != p["ipo"] or l["ipo"] != l["ipo"]:
+        return ""
+    dif = p["ipo"] - l["ipo"]
+    unidade = "ponto percentual" if round(abs(dif), 1) == 1.0 else "pontos percentuais"
+    t = (f"O IPO (armadilhas positivas ÷ ovitrampas inspecionadas × 100) é de {fmt(p['ipo'], 1)}% a até {raio} m da EDL — "
+         f"{fmt(p['positivas'])} positivas em {fmt(p['inspecionadas'])} inspeções, {fmt(p['n_ovts'])} OVTs — "
+         f"contra {fmt(l['ipo'], 1)}% fora ({fmt(l['positivas'])} em {fmt(l['inspecionadas'])} inspeções). ")
+    ef = res.get("eficiencia_pct", np.nan)
+    if ef == ef:
+        if ef > 0:
+            t += (f"A eficiência das EDLs nesse recorte é {fmt(ef, 1)}%: o índice de positividade cai "
+                  f"{fmt(abs(dif), 1)} {unidade} perto da estação. ")
+        elif ef < 0:
+            t += (f"A eficiência sai negativa ({fmt(ef, 1)}%): o IPO fica {fmt(abs(dif), 1)} {unidade} "
+                  "maior perto da EDL, não menor. ")
+        else:
+            t += "Os dois índices ficam iguais: nesse recorte o IPO não muda perto da EDL. "
+    if res.get("aviso"):
+        t += res["aviso"] + " "
+    t += ("Como no resto da tela, é associação, não efeito da EDL: ela pode ter sido instalada "
+          "onde já havia mais (ou menos) ovos.")
+    return t
+
+
 # ----------------------------------------------------------------------------- leitura rápida da visão geral
 def pontos_leitura_rapida(ind: pd.DataFrame, v: pd.DataFrame, minimo_bairro: int = 100) -> list[str]:
     """Três ou quatro frases que resumem a tela inicial. `ind` vem de indicadores_por_regiao; `v` são as leituras com contagem."""

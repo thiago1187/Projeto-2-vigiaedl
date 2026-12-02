@@ -69,6 +69,23 @@ def test_primeira_instalacao_raio_inclusivo():
     assert n[0] == 1
 
 
+# ---------------------------------------------------- OVTs no raio de cada EDL
+def test_ovts_no_raio_para_cada_edl():
+    # OVTs a 50 m, 250 m e uma sem coordenada; EDLs a 0 m e a 1000 m.
+    r = e.ovts_no_raio([50.0, 250.0, np.nan], [0.0, 0.0, np.nan], [0.0, 1000.0], [0.0, 0.0], raio_m=100)
+    assert [list(v) for v in r] == [[0], []]              # 250 m fica fora; a sem posição também
+
+
+def test_ovts_no_raio_conta_o_limite_e_ignora_edl_sem_coordenada():
+    assert [list(v) for v in e.ovts_no_raio([200.0], [0.0], [0.0], [0.0], raio_m=200)] == [[0]]
+    assert [list(v) for v in e.ovts_no_raio([10.0], [0.0], [np.nan, 0.0], [np.nan, 0.0], raio_m=100)] == [[], [0]]
+
+
+def test_ovts_no_raio_sem_nada():
+    r = e.ovts_no_raio([], [], [0.0], [0.0], 100)
+    assert len(r) == 1 and r[0].tolist() == []
+
+
 # ------------------------------------------------------------- antes × depois
 def test_periodo_antes_e_depois_com_a_data_do_corte_contando_como_depois():
     r = e.classificar_periodo(["2024-01-01", "2024-03-14", "2024-03-15", "2025-01-01"], "2024-03-15")

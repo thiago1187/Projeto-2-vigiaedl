@@ -13,12 +13,16 @@ from branca.colormap import LinearColormap
 from shapely.geometry import mapping
 
 from core import espacial as e
-from core.visual import CORES_CALOR, QUEBRAS, ROTULOS_CALOR, fmt
+from core.visual import AZUL, CORES_CALOR, LARANJA, QUEBRAS, ROTULOS_CALOR, fmt
 
 CENTRO_RECIFE = (-8.045, -34.92)
 ZOOM_RECIFE = 12
 COR_DS = "#4B5563"
 COR_HOTSPOT = "#B91C1C"
+# Resultado de cada EDL (analise.ipo_por_edl): cor, ícone e rótulo de cada categoria
+CORES_RESULTADO = {"queda": AZUL, "estavel": "#6B7280", "alta": LARANJA, "insuficiente": "#9CA3AF"}
+ICONE_RESULTADO = {"queda": "▼", "estavel": "●", "alta": "▲", "insuficiente": "?"}
+ROTULOS_RESULTADO = {"queda": "Queda", "estavel": "Estável", "alta": "Alta", "insuficiente": "Dados insuficientes"}
 
 
 def centro_do_mapa(ds_geo) -> tuple[float, float]:
@@ -70,11 +74,31 @@ def _fundo_cinza(m: folium.Map) -> None:
         ".leaflet-container{font-family:inherit}</style>"))
 
 
+def _rotulo_resultado(linha, bairro: str) -> str:
+    """Rótulo do mouse da estação: o resultado, os dois IPOs e o tamanho da amostra."""
+    partes = [f"{linha['edl']} · {bairro} · {ROTULOS_RESULTADO[str(linha['resultado'])]}"]
+    ipo, fora = linha["ipo"], linha["ipo_fora"]
+    if ipo == ipo:
+        t = f"IPO no raio {fmt(ipo, 1)}%"
+        if fora == fora:
+            t += f" · fora {fmt(fora, 1)}% · {fmt(linha['dif_pp'], 1)} p.p."
+        partes.append(t)
+    partes.append(f"{fmt(linha['n_ovts'])} OVTs · {fmt(linha['inspecionadas'])} inspeções no raio")
+    return " · ".join(partes)
+
+
 def construir_mapa(ds_geo, metrica_ds: pd.Series, rotulo_metrica: str, ovt: pd.DataFrame,
                    media_ovt: pd.Series, edl: pd.DataFrame, raio_m: float, calor: dict | None = None,
                    pintar_distritos: bool = False, mostrar_edl: bool = True, mostrar_raio: bool = False,
-                   ids_ovt: set | None = None, destaques: set | None = None) -> folium.Map:
-    """`calor` vem de camadas_do_calor. `ids_ovt` são as OVTs a desenhar (None = nenhuma). `destaques` são as fora do padrão."""
+                   ids_ovt: set | None = None, destaques: set | None = None,
+                   ipo_edl: pd.DataFrame | None = None) -> folium.Map:
+    """`calor` vem de camadas_do_calor. `ids_ovt` são as OVTs a desenhar (None = nenhuma). `destaques` são as fora do padrão.
+
+    `ipo_edl` (de analise.ipo_por_edl, com manter_insuficientes=True) desenha cada estação
+    como um anel na cor do resultado — queda (azul), estável (cinza), alta (laranja) ou
+    dados insuficientes (cinza claro tracejado) — com o ícone no centro e os números do
+    IPO no rótulo do mouse. Sem `ipo_edl`, as EDLs ficam azuis como sempre.
+    """
     # Centro e zoom fixos: fit_bounds dispara com o iframe ainda sem altura e enquadra mal.
     m = folium.Map(location=centro_do_mapa(ds_geo), zoom_start=ZOOM_RECIFE, tiles=None, control_scale=True)
     _fundo_cinza(m)
@@ -126,15 +150,33 @@ def construir_mapa(ds_geo, metrica_ds: pd.Series, rotulo_metrica: str, ovt: pd.D
                 + (" · fora do padrão" if alerta else "")).add_to(camada)
         camada.add_to(m)
 
-    # EDLs: ponto azul pequeno (o raio é opcional)
+    # EDLs: ponto azul pequeno (o raio é opcional). Com `ipo_edl`, a estação vira um anel
+    # na cor do resultado, com o ícone no centro e os números no rótulo do mouse.
     if mostrar_edl:
         camada = folium.FeatureGroup(name=f"EDLs (raio de {int(raio_m)} m)")
-        for r in edl.itertuples():
-            folium.CircleMarker((r.lat, r.lon), radius=3, color="#FFFFFF", weight=1, fill=True, fill_color="#1B5BA8",
-                                fill_opacity=0.95, tooltip=f"EDL · {r.tipo} · {r.bairro}").add_to(camada)
-            if mostrar_raio:
-                folium.Circle((r.lat, r.lon), radius=raio_m, color="#1B5BA8", weight=0.8, fill=True,
-                              fill_opacity=0.05, interactive=False).add_to(camada)
+        idx = ipo_edl.set_index("pos") if ipo_edl is not None and len(ipo_edl) and "resultado" in ipo_edl.columns else None
+        for i, r in enumerate(edl.itertuples()):
+            linha = idx.loc[i] if idx is not None and i in idx.index else None
+            if linha is None:
+                folium.CircleMarker((r.lat, r.lon), radius=3, color="#FFFFFF", weight=1, fill=True, fill_color="#1B5BA8",
+                                    fill_opacity=0.95, tooltip=f"EDL · {r.tipo} · {r.bairro}").add_to(camada)
+                if mostrar_raio:
+                    folium.Circle((r.lat, r.lon), radius=raio_m, color="#1B5BA8", weight=0.8, fill=True,
+                                  fill_opacity=0.05, interactive=False).add_to(camada)
+                continue
+            res = str(linha["resultado"])
+            cor = CORES_RESULTADO[res]
+            anel = dict(radius=raio_m, color=cor, weight=1.8, fill=True, fill_opacity=0.05, interactive=False)
+            if res == "insuficiente":
+                anel["dash_array"] = "6 4"
+            folium.Circle((r.lat, r.lon), **anel).add_to(camada)
+            folium.Marker((r.lat, r.lon), icon=folium.DivIcon(
+                icon_size=(18, 18), icon_anchor=(9, 9),
+                html=f'<div style="width:18px;height:18px;border-radius:50%;background:{cor};border:2px solid #fff;'
+                     f'box-shadow:0 0 3px rgba(0,0,0,.45);color:{"#4B5563" if res == "insuficiente" else "#fff"};'
+                     f'display:flex;align-items:center;justify-content:center;font:700 10px sans-serif">'
+                     f'{ICONE_RESULTADO[res]}</div>'),
+                tooltip=_rotulo_resultado(linha, r.bairro)).add_to(camada)
         camada.add_to(m)
     return m
 
@@ -166,6 +208,32 @@ def legenda_do_mapa_html(titulo: str, cores: list[str], rotulos: list[str], hots
     return (f'<div style="background:#F9FAFB;border:1px solid #E5E7EB;border-radius:10px;padding:10px 14px;margin:6px 0 8px 0;font-size:.85rem;color:#1F2937">'
             f'<div style="font-weight:700;margin-bottom:6px">{titulo}</div><div style="margin-bottom:6px">{faixas}</div>'
             f'<div style="color:#4B5563">{"".join(extras)}</div></div>')
+
+
+def legenda_resultado_html() -> str:
+    """Legenda do resultado por EDL: as quatro categorias do anel, com o ícone de cada uma.
+
+    Os limiares do texto (1 p.p., 3 OVTs, 10 inspeções) espelham os padrões de
+    analise.ipo_por_edl (LIMIAR_PP_PADRAO, MINIMO_OVTS_PADRAO e minimo_inspecoes).
+    """
+    itens = []
+    for chave in ("queda", "estavel", "alta", "insuficiente"):
+        cor, icone = CORES_RESULTADO[chave], ICONE_RESULTADO[chave]
+        itens.append(
+            f'<span style="margin-right:14px;white-space:nowrap">'
+            f'<span style="display:inline-block;width:14px;height:14px;border-radius:50%;background:{cor};'
+            f'border:1px solid #fff;box-shadow:0 0 2px rgba(0,0,0,.4);'
+            f'color:{"#4B5563" if chave == "insuficiente" else "#fff"};font:700 9px sans-serif;'
+            f'text-align:center;line-height:14px;vertical-align:-2px;margin-right:5px">{icone}</span>'
+            f'{ROTULOS_RESULTADO[chave]}</span>')
+    return ('<div style="background:#F9FAFB;border:1px solid #E5E7EB;border-radius:10px;padding:10px 14px;'
+            'margin:6px 0 8px 0;font-size:.85rem;color:#1F2937">'
+            '<div style="font-weight:700;margin-bottom:6px">Resultado de cada EDL · IPO dentro × fora do raio '
+            '(foto do período)</div>'
+            f'<div style="margin-bottom:6px">{"".join(itens)}</div>'
+            '<div style="color:#4B5563">Queda ou alta: 1 p.p. ou mais de diferença. Dados insuficientes: menos de '
+            '3 OVTs no raio ou menos de 10 inspeções de um dos lados. Associação, não prova de efeito: a EDL pode '
+            'estar instalada onde já havia menos (ou mais) ovos.</div></div>')
 
 
 def legenda_gradiente_html(titulo: str, vmin: float, vmax: float, casas: int = 1) -> str:
